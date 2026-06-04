@@ -33,8 +33,11 @@ static HMODULE _hLib;
 static HWND _hwndHook;
 static HWND _hwndItems[MAXTRAYITEMS];
 static HWND _hwndForMenu;
+static HWND _hwndStack[MAXTRAYITEMS];
+static int _stackCount = 0;
 
 BOOL gDebug = FALSE;
+BOOL gPaused = FALSE;
 
 int FindInTray(HWND hwnd) {
     for (int i = 0; i < MAXTRAYITEMS; i++) {
@@ -43,6 +46,71 @@ int FindInTray(HWND hwnd) {
         }
     }
     return -1;
+}
+
+static void PushToStack(HWND hwnd) {
+    for (int i = 0; i < _stackCount; i++) {
+        if (_hwndStack[i] == hwnd) {
+            return;
+        }
+    }
+    if (_stackCount < MAXTRAYITEMS) {
+        _hwndStack[_stackCount++] = hwnd;
+    }
+}
+
+static void RemoveFromStack(HWND hwnd) {
+    for (int i = 0; i < _stackCount; i++) {
+        if (_hwndStack[i] == hwnd) {
+            for (int j = i; j < _stackCount - 1; j++) {
+                _hwndStack[j] = _hwndStack[j + 1];
+            }
+            _stackCount--;
+            break;
+        }
+    }
+}
+
+static bool AddGlobalTrayIcon() {
+    NOTIFYICONDATA nid;
+    ZeroMemory(&nid, sizeof(nid));
+    nid.cbSize           = NOTIFYICONDATA_V2_SIZE;
+    nid.hWnd             = _hwndHook;
+    nid.uID              = GLOBAL_TRAY_ID;
+    nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAYCMD;
+    nid.hIcon            = LoadIcon(_hInstance, MAKEINTRESOURCE(IDI_RBTRAY));
+    wcscpy_s(nid.szTip, L"RBTray");
+    if (!Shell_NotifyIcon(NIM_ADD, &nid)) {
+        DEBUG_PRINTF("%s: NIM_ADD failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+        return false;
+    }
+    if (!Shell_NotifyIcon(NIM_SETVERSION, &nid)) {
+        DEBUG_PRINTF("%s: NIM_SETVERSION failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+        Shell_NotifyIcon(NIM_DELETE, &nid);
+        return false;
+    }
+    return true;
+}
+
+static void UpdateGlobalTrayTip() {
+    NOTIFYICONDATA nid;
+    ZeroMemory(&nid, sizeof(nid));
+    nid.cbSize = NOTIFYICONDATA_V2_SIZE;
+    nid.hWnd   = _hwndHook;
+    nid.uID    = GLOBAL_TRAY_ID;
+    nid.uFlags = NIF_TIP;
+    wcscpy_s(nid.szTip, gPaused ? L"RBTray (Paused)" : L"RBTray");
+    Shell_NotifyIcon(NIM_MODIFY, &nid);
+}
+
+static void RemoveGlobalTrayIcon() {
+    NOTIFYICONDATA nid;
+    ZeroMemory(&nid, sizeof(nid));
+    nid.cbSize = NOTIFYICONDATA_V2_SIZE;
+    nid.hWnd   = _hwndHook;
+    nid.uID    = GLOBAL_TRAY_ID;
+    Shell_NotifyIcon(NIM_DELETE, &nid);
 }
 
 HICON GetWindowIcon(HWND hwnd) {
@@ -99,6 +167,11 @@ static bool AddWindowToTray(HWND hwnd) {
 static void MinimizeWindowToTray(HWND hwnd) {
     DEBUG_PRINTF("%s: hwnd=%p\n", __FUNCTION__, hwnd);
 
+    if (gPaused) {
+        DEBUG_PRINTF("%s: paused, skipping\n", __FUNCTION__);
+        return;
+    }
+
     // Don't minimize MDI child windows
     if ((UINT)GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_MDICHILD) {
         DEBUG_PRINTF("%s: skipping MDI child\n", __FUNCTION__);
@@ -130,6 +203,8 @@ static void MinimizeWindowToTray(HWND hwnd) {
           return;
         }
     }
+
+    PushToStack(hwnd);
 }
 
 static bool RemoveFromTray(int i) {
@@ -156,6 +231,7 @@ static bool RemoveWindowFromTray(HWND hwnd) {
         return false;
     }
     _hwndItems[i] = NULL;
+    RemoveFromStack(hwnd);
     return true;
 }
 
@@ -164,6 +240,27 @@ static void RestoreWindowFromTray(HWND hwnd) {
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     RemoveWindowFromTray(hwnd);
+}
+
+static void RestoreLastWindowFromTray() {
+    if (_stackCount == 0) {
+        DEBUG_PRINTF("%s: no windows in stack\n", __FUNCTION__);
+        return;
+    }
+    HWND hwnd = _hwndStack[_stackCount - 1];
+    if (IsWindow(hwnd)) {
+        RestoreWindowFromTray(hwnd);
+    } else {
+        RemoveFromStack(hwnd);
+    }
+}
+
+static void RestoreAllWindowsFromTray() {
+    for (int i = 0; i < MAXTRAYITEMS; i++) {
+        if (_hwndItems[i]) {
+            RestoreWindowFromTray(_hwndItems[i]);
+        }
+    }
 }
 
 static void CloseWindowFromTray(HWND hwnd) {
@@ -201,6 +298,20 @@ void RefreshWindowInTray(HWND hwnd) {
     }
 }
 
+static void BuildPopupMenu(HMENU hMenu, bool hasWindow) {
+    if (hasWindow) {
+        AppendMenu(hMenu, MF_STRING, IDM_RESTORE, L"Restore Window");
+        AppendMenu(hMenu, MF_STRING, IDM_CLOSE,   L"Close Window");
+        AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
+    }
+    AppendMenu(hMenu, MF_STRING, IDM_SETTINGS, L"Settings");
+    AppendMenu(hMenu, MF_STRING, gPaused ? IDM_PAUSE : IDM_PAUSE,
+        gPaused ? L"Resume" : L"Pause");
+    AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
+    AppendMenu(hMenu, MF_STRING, IDM_ABOUT,   L"About RBTray");
+    AppendMenu(hMenu, MF_STRING, IDM_EXIT,    L"Exit RBTray");
+}
+
 void ExecuteMenu() {
     HMENU hMenu;
     POINT point;
@@ -210,11 +321,8 @@ void ExecuteMenu() {
         MessageBox(NULL, L"Error creating menu.", L"RBTray", MB_OK | MB_ICONERROR);
         return;
     }
-    AppendMenu(hMenu, MF_STRING, IDM_ABOUT,   L"About RBTray");
-    AppendMenu(hMenu, MF_STRING, IDM_EXIT,    L"Exit RBTray");
-    AppendMenu(hMenu, MF_SEPARATOR, 0, NULL); //--------------
-    AppendMenu(hMenu, MF_STRING, IDM_CLOSE,   L"Close Window");
-    AppendMenu(hMenu, MF_STRING, IDM_RESTORE, L"Restore Window");
+
+    BuildPopupMenu(hMenu, _hwndForMenu != NULL);
 
     GetCursorPos(&point);
     SetForegroundWindow(_hwndHook);
@@ -246,22 +354,73 @@ BOOL CALLBACK AboutDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
     return TRUE;
 }
 
+BOOL CALLBACK SettingsDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
+    switch (Msg) {
+        case WM_INITDIALOG:
+            SetDlgItemText(hWnd, IDC_STATUS_TEXT, gPaused ? L"Status: Paused" : L"Status: Running");
+            CheckDlgButton(hWnd, IDC_PAUSE_CHECK, gPaused ? BST_CHECKED : BST_UNCHECKED);
+            break;
+        case WM_CLOSE:
+            PostMessage(hWnd, WM_COMMAND, IDOK, 0);
+            break;
+        case WM_COMMAND:
+            switch (LOWORD(wParam)) {
+                case IDOK:
+                {
+                    BOOL pauseChecked = IsDlgButtonChecked(hWnd, IDC_PAUSE_CHECK) == BST_CHECKED;
+                    if (pauseChecked != gPaused) {
+                        gPaused = pauseChecked;
+                        if (_hLib) {
+                            SetPaused(gPaused);
+                        }
+                        UpdateGlobalTrayTip();
+                        DEBUG_PRINTF("%s: pause toggled to %d\n", __FUNCTION__, gPaused);
+                    }
+                    EndDialog(hWnd, TRUE);
+                    break;
+                }
+                case IDCANCEL:
+                    EndDialog(hWnd, FALSE);
+                    break;
+            }
+            break;
+        default:
+            return FALSE;
+    }
+    return TRUE;
+}
+
 LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_COMMAND:
             DEBUG_PRINTF("%s: WM_COMMAND wParam=%llx\n", __FUNCTION__, (long long int)wParam);
             switch (LOWORD(wParam)) {
                 case IDM_RESTORE:
-                    RestoreWindowFromTray(_hwndForMenu);
+                    if (_hwndForMenu) {
+                        RestoreWindowFromTray(_hwndForMenu);
+                    }
                     break;
                 case IDM_CLOSE:
-                    CloseWindowFromTray(_hwndForMenu);
+                    if (_hwndForMenu) {
+                        CloseWindowFromTray(_hwndForMenu);
+                    }
                     break;
                 case IDM_ABOUT:
-                    DialogBox(_hInstance, MAKEINTRESOURCE(IDD_ABOUT), _hwndHook, (DLGPROC)AboutDlgProc);
+                    DialogBox(_hInstance, MAKEINTRESOURCE(IDD_ABOUT), hwnd, (DLGPROC)AboutDlgProc);
+                    break;
+                case IDM_SETTINGS:
+                    DialogBox(_hInstance, MAKEINTRESOURCE(IDD_SETTINGS), hwnd, (DLGPROC)SettingsDlgProc);
+                    break;
+                case IDM_PAUSE:
+                    gPaused = !gPaused;
+                    if (_hLib) {
+                        SetPaused(gPaused);
+                    }
+                    UpdateGlobalTrayTip();
+                    DEBUG_PRINTF("%s: pause toggled to %d\n", __FUNCTION__, gPaused);
                     break;
                 case IDM_EXIT:
-                    SendMessage(_hwndHook, WM_DESTROY, 0, 0);
+                    PostMessage(hwnd, WM_CLOSE, 0, 0);
                     break;
             }
             break;
@@ -279,26 +438,50 @@ LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             break;
         case WM_TRAYCMD:
             DEBUG_PRINTF("%s: WM_TRAYCMD wParam=%llx, lParam=%llx\n", __FUNCTION__, (long long int)wParam, (long long int)lParam);
-            switch ((UINT)lParam) {
-                case NIN_SELECT:
-                    RestoreWindowFromTray(_hwndItems[wParam]);
-                    break;
-                case WM_CONTEXTMENU:
-                    _hwndForMenu = _hwndItems[wParam];
-                    ExecuteMenu();
-                    break;
-                case WM_MOUSEMOVE:
-                    RefreshWindowInTray(_hwndItems[wParam]);
-                    break;
+            if (wParam == GLOBAL_TRAY_ID) {
+                switch ((UINT)lParam) {
+                    case NIN_SELECT:
+                        if (_stackCount > 0) {
+                            RestoreLastWindowFromTray();
+                        }
+                        break;
+                    case WM_CONTEXTMENU:
+                        _hwndForMenu = NULL;
+                        ExecuteMenu();
+                        break;
+                    case WM_MOUSEMOVE:
+                        break;
+                }
+            } else {
+                switch ((UINT)lParam) {
+                    case NIN_SELECT:
+                        RestoreWindowFromTray(_hwndItems[wParam]);
+                        break;
+                    case WM_CONTEXTMENU:
+                        _hwndForMenu = _hwndItems[wParam];
+                        ExecuteMenu();
+                        break;
+                    case WM_MOUSEMOVE:
+                        RefreshWindowInTray(_hwndItems[wParam]);
+                        break;
+                }
             }
             break;
         case WM_HOTKEY:
         {
+            if (wParam == 1) {
+                // Ctrl+Alt+Up: restore last minimized window
+                DEBUG_PRINTF("%s: WM_HOTKEY restore last\n", __FUNCTION__);
+                RestoreLastWindowFromTray();
+                break;
+            }
+
+            // wParam == 0: Ctrl+Alt+Down: minimize foreground window
             HWND fgWnd = GetForegroundWindow();
             if (!fgWnd)
                 break;
 
-            DEBUG_PRINTF("%s: WM_HOTKEY, fgWnd=%p\n", __FUNCTION__, fgWnd);
+            DEBUG_PRINTF("%s: WM_HOTKEY minimize, fgWnd=%p\n", __FUNCTION__, fgWnd);
 
             LONG style = GetWindowLong(fgWnd, GWL_STYLE);
             if (!(style & WS_MINIMIZEBOX)) {
@@ -310,20 +493,22 @@ LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
             break;
         }
+        case WM_CLOSE:
+            RestoreAllWindowsFromTray();
+            RemoveGlobalTrayIcon();
+            DestroyWindow(hwnd);
+            break;
         case WM_DESTROY:
-            for (int i = 0; i < MAXTRAYITEMS; i++) {
-                if (_hwndItems[i]) {
-                    RestoreWindowFromTray(_hwndItems[i]);
-                }
-            }
             if (_hLib) {
                 UnRegisterHook();
                 FreeLibrary(_hLib);
+                _hLib = NULL;
             }
             PostQuitMessage(0);
             break;
         default:
             if (msg == WM_TASKBAR_CREATED) {
+                AddGlobalTrayIcon();
                 for (int i = 0; i < MAXTRAYITEMS; i++) {
                     if (_hwndItems[i]) {
                         AddToTray(i);
@@ -358,7 +543,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
     _hwndHook = FindWindow(NAME, NAME);
     if (_hwndHook) {
         if (shouldExit) {
-            SendMessage(_hwndHook, WM_CLOSE, 0, 0);
+            PostMessage(_hwndHook, WM_CLOSE, 0, 0);
         } else {
             MessageBox(NULL, L"RBTray is already running.", L"RBTray", MB_OK | MB_ICONINFORMATION);
         }
@@ -410,11 +595,20 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
 
     WM_TASKBAR_CREATED = RegisterWindowMessage(L"TaskbarCreated");
 
-    BOOL registeredHotKey = RegisterHotKey(_hwndHook, 0, MOD_ALT | MOD_CONTROL, VK_DOWN);
-    if (!registeredHotKey) {
-        DEBUG_PRINTF("%s: RegisterHotKey failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+    AddGlobalTrayIcon();
+
+    BOOL registeredHotKey0 = RegisterHotKey(_hwndHook, 0, MOD_ALT | MOD_CONTROL, VK_DOWN);
+    if (!registeredHotKey0) {
+        DEBUG_PRINTF("%s: RegisterHotKey Ctrl+Alt+Down failed, err=%lu\n", __FUNCTION__, GetLastError());
     } else {
         DEBUG_PRINTF("%s: hotkey Ctrl+Alt+Down registered\n", __FUNCTION__);
+    }
+
+    BOOL registeredHotKey1 = RegisterHotKey(_hwndHook, 1, MOD_ALT | MOD_CONTROL, VK_UP);
+    if (!registeredHotKey1) {
+        DEBUG_PRINTF("%s: RegisterHotKey Ctrl+Alt+Up failed, err=%lu\n", __FUNCTION__, GetLastError());
+    } else {
+        DEBUG_PRINTF("%s: hotkey Ctrl+Alt+Up registered\n", __FUNCTION__);
     }
 
     MSG msg;
@@ -423,8 +617,11 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
         DispatchMessage(&msg);
     }
 
-    if (registeredHotKey) {
+    if (registeredHotKey0) {
         UnregisterHotKey(_hwndHook, 0);
+    }
+    if (registeredHotKey1) {
+        UnregisterHotKey(_hwndHook, 1);
     }
 
     return (int)msg.wParam;

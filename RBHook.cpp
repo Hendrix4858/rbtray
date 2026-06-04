@@ -31,6 +31,7 @@ static HHOOK _hWndProcRet = NULL;
 static HWND _hLastHit = NULL;
 
 BOOL gDebug = FALSE;
+BOOL gPaused = FALSE;
 
 static BOOL IsInTitleBarButtonArea(HWND hwnd, POINT pt) {
     if (GetWindowLong(hwnd, GWL_STYLE) & WS_CHILD) {
@@ -54,6 +55,10 @@ static BOOL IsInTitleBarButtonArea(HWND hwnd, POINT pt) {
 // Works for 32-bit and 64-bit apps
 LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
+        if (gPaused) {
+            return CallNextHookEx(_hMouse, nCode, wParam, lParam);
+        }
+
         MOUSEHOOKSTRUCT * info = (MOUSEHOOKSTRUCT *)lParam;
 
         BOOL isNcRightBtn = (wParam == WM_NCRBUTTONDOWN) || (wParam == WM_NCRBUTTONUP);
@@ -171,4 +176,9 @@ void DLLIMPORT UnRegisterHook() {
 void DLLIMPORT SetDebugMode(BOOL enable) {
     gDebug = enable;
     DEBUG_PRINTF("%s(%d): debug mode %s\n", __FUNCTION__, __LINE__, enable ? "ON" : "OFF");
+}
+
+void DLLIMPORT SetPaused(BOOL enable) {
+    gPaused = enable;
+    DEBUG_PRINTF("%s(%d): pause %s\n", __FUNCTION__, __LINE__, enable ? "ON" : "OFF");
 }

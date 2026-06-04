@@ -34,10 +34,15 @@
 #define IDM_CLOSE   0x1002
 #define IDM_EXIT    0x1003
 #define IDM_ABOUT   0x1004
+#define IDM_SETTINGS 0x1005
+#define IDM_PAUSE   0x1006
+
+#define GLOBAL_TRAY_ID 0xFFFF
 
 #define DLLIMPORT __declspec(dllexport)
 
 extern BOOL gDebug;
+extern BOOL gPaused;
 
 #pragma warning(disable: 4996)
 
@@ -72,3 +77,4 @@ extern BOOL gDebug;
 BOOL DLLIMPORT RegisterHook(HMODULE);
 void DLLIMPORT UnRegisterHook();
 void DLLIMPORT SetDebugMode(BOOL);
+void DLLIMPORT SetPaused(BOOL);

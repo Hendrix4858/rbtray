@@ -4,6 +4,9 @@
 //
 #define IDD_ABOUT                       101
 #define IDI_RBTRAY                      102
+#define IDD_SETTINGS                    103
+#define IDC_PAUSE_CHECK                 1001
+#define IDC_STATUS_TEXT                 1002
 
 // Next default values for new objects
 // 
