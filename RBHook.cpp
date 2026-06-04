@@ -24,47 +24,78 @@
 #include <stdio.h>
 #include "RBTray.h"
 
+#pragma warning(disable: 4996)
+
 static HHOOK _hMouse = NULL;
 static HHOOK _hWndProcRet = NULL;
 static HWND _hLastHit = NULL;
 
-
-//#define DEBUG_PRINTF(fmt, ...) do { char buf[1024]; snprintf(buf, sizeof(buf), fmt, ##__VA_ARGS__); OutputDebugStringA(buf); } while (0)
+BOOL gDebug = FALSE;
 
 // Works for 32-bit and 64-bit apps
 LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
-        //if ((wParam != WM_MOUSEMOVE) && (wParam != WM_NCMOUSEMOVE)) DEBUG_PRINTF("%s(%d): nCode %d, wParam %llx, lParam %llx\n", __FUNCTION__, __LINE__, nCode, (long long int)wParam, (long long int)lParam);
         MOUSEHOOKSTRUCT * info = (MOUSEHOOKSTRUCT *)lParam;
-        //if ((wParam != WM_MOUSEMOVE) && (wParam != WM_NCMOUSEMOVE)) DEBUG_PRINTF("%s(%d): pt (%ld, %ld), hwnd %p, wHitTestCode %u, dwExtraInfo %llx\n", __FUNCTION__, __LINE__, info->pt.x, info->pt.y, info->hwnd, info->wHitTestCode, info->dwExtraInfo);
+
         if ((wParam == WM_NCRBUTTONDOWN) || (wParam == WM_NCRBUTTONUP)) {
-            //DEBUG_PRINTF("%s(%d): button\n", __FUNCTION__, __LINE__);
+            DEBUG_PRINTF("%s(%d): wParam=%llx, hwnd=%p, hitTest=%u, pt=(%ld,%ld)\n",
+                __FUNCTION__, __LINE__, (long long int)wParam,
+                info->hwnd, info->wHitTestCode, info->pt.x, info->pt.y);
+
             if (info->wHitTestCode == HTCLIENT) {
-                //DEBUG_PRINTF("%s(%d): ignoring client hit test code for non-client message\n", __FUNCTION__, __LINE__);
+                DEBUG_PRINTF("%s(%d): ignoring client hit test code for non-client message\n", __FUNCTION__, __LINE__);
             } else {
                 BOOL shiftKeyDown = (GetKeyState(VK_SHIFT) & 0x8000) ? TRUE : FALSE;
                 BOOL isHit = (info->wHitTestCode == HTMINBUTTON) || ((info->wHitTestCode == HTCAPTION) && shiftKeyDown);
-                //DEBUG_PRINTF("%s(%d): shift %s, hit %s\n", __FUNCTION__, __LINE__, shiftKeyDown ? "yes" : "no", isHit ? "yes" : "no");
+                char hitDesc[64];
+                switch (info->wHitTestCode) {
+                    case HTMINBUTTON: strcpy_s(hitDesc, "HTMINBUTTON"); break;
+                    case HTCAPTION:   strcpy_s(hitDesc, "HTCAPTION");   break;
+                    case HTCLIENT:    strcpy_s(hitDesc, "HTCLIENT");    break;
+                    case HTSYSMENU:   strcpy_s(hitDesc, "HTSYSMENU");   break;
+                    case HTNOWHERE:   strcpy_s(hitDesc, "HTNOWHERE");   break;
+                    case HTTOP:       strcpy_s(hitDesc, "HTTOP");       break;
+                    case HTTOPLEFT:   strcpy_s(hitDesc, "HTTOPLEFT");   break;
+                    case HTTOPRIGHT:  strcpy_s(hitDesc, "HTTOPRIGHT");  break;
+                    case HTBOTTOM:    strcpy_s(hitDesc, "HTBOTTOM");    break;
+                    case HTBOTTOMLEFT: strcpy_s(hitDesc, "HTBOTTOMLEFT"); break;
+                    case HTBOTTOMRIGHT: strcpy_s(hitDesc, "HTBOTTOMRIGHT"); break;
+                    case HTLEFT:      strcpy_s(hitDesc, "HTLEFT");      break;
+                    case HTRIGHT:     strcpy_s(hitDesc, "HTRIGHT");     break;
+                    case HTCLOSE:     strcpy_s(hitDesc, "HTCLOSE");     break;
+                    case HTMAXBUTTON: strcpy_s(hitDesc, "HTMAXBUTTON"); break;
+                    case HTHELP:      strcpy_s(hitDesc, "HTHELP");      break;
+                    case HTMENU:      strcpy_s(hitDesc, "HTMENU");      break;
+                    default:          snprintf(hitDesc, sizeof(hitDesc), "%u", info->wHitTestCode); break;
+                }
+                DEBUG_PRINTF("%s(%d): shift=%d, hitTestCode=%s, isHit=%d\n",
+                    __FUNCTION__, __LINE__, shiftKeyDown, hitDesc, isHit);
+
                 if ((wParam == WM_NCRBUTTONDOWN) && isHit) {
-                    //DEBUG_PRINTF("%s(%d): down hit\n", __FUNCTION__, __LINE__);
+                    DEBUG_PRINTF("%s(%d): down hit\n", __FUNCTION__, __LINE__);
                     _hLastHit = info->hwnd;
                     return 1;
                 } else if ((wParam == WM_NCRBUTTONUP) && isHit) {
-                    //DEBUG_PRINTF("%s(%d): up hit\n", __FUNCTION__, __LINE__);
+                    DEBUG_PRINTF("%s(%d): up hit\n", __FUNCTION__, __LINE__);
                     if (info->hwnd == _hLastHit) {
-                        //DEBUG_PRINTF("%s(%d): up hit match\n", __FUNCTION__, __LINE__);
+                        DEBUG_PRINTF("%s(%d): up hit match, posting WM_ADDTRAY\n", __FUNCTION__, __LINE__);
                         PostMessage(FindWindow(NAME, NAME), WM_ADDTRAY, 0, (LPARAM)info->hwnd);
                     }
                     _hLastHit = NULL;
                     return 1;
                 } else {
-                    //DEBUG_PRINTF("%s(%d): miss\n", __FUNCTION__, __LINE__);
+                    DEBUG_PRINTF("%s(%d): miss\n", __FUNCTION__, __LINE__);
                     _hLastHit = NULL;
                 }
             }
         } else if ((wParam == WM_RBUTTONDOWN) || (wParam == WM_RBUTTONUP)) {
-            //DEBUG_PRINTF("%s(%d): not button\n", __FUNCTION__, __LINE__);
+            DEBUG_PRINTF("%s(%d): WM_RBUTTONDOWN/UP in client area, hwnd=%p, pt=(%ld,%ld)\n",
+                __FUNCTION__, __LINE__, info->hwnd, info->pt.x, info->pt.y);
             _hLastHit = NULL;
+        }
+
+        if ((wParam != WM_MOUSEMOVE) && (wParam != WM_NCMOUSEMOVE) && (wParam != WM_RBUTTONDOWN) && (wParam != WM_NCRBUTTONDOWN)) {
+            DEBUG_PRINTF("%s(%d): other mouse event wParam=%llx\n", __FUNCTION__, __LINE__, (long long int)wParam);
         }
     }
     return CallNextHookEx(_hMouse, nCode, wParam, lParam);
@@ -81,24 +112,17 @@ LRESULT CALLBACK CallWndProcRet(int nCode, WPARAM wParam, LPARAM lParam) {
         {
             PostMessage(FindWindow(NAME, NAME), WM_REFRTRAY, 0, (LPARAM)msg->hwnd);
         }
-
-        //if ((msg->message == WM_SYSCOMMAND)) {// && (msg->wParam == SC_MINIMIZE)) {
-        //    DEBUG_PRINTF("%s(%d): minimize\n", __FUNCTION__, __LINE__);
-        //    WCHAR text[256];
-        //    GetWindowText(msg->hwnd, text, sizeof(text) / sizeof(text[0]));
-        //    if (wcsstr(text, L"Notepad")) {
-        //        //PostMessage(FindWindow(NAME, NAME), WM_ADDTRAY, 0, (LPARAM)msg->hwnd);
-        //    }
-        //}
     }
     return CallNextHookEx(_hWndProcRet, nCode, wParam, lParam);
 }
 
 BOOL DLLIMPORT RegisterHook(HMODULE hLib) {
-    //DEBUG_PRINTF("%s(%d): register hook\n", __FUNCTION__, __LINE__);
+    DEBUG_PRINTF("%s(%d): register hook\n", __FUNCTION__, __LINE__);
     _hMouse = SetWindowsHookEx(WH_MOUSE, (HOOKPROC)MouseProc, hLib, 0);
     _hWndProcRet = SetWindowsHookEx(WH_CALLWNDPROCRET, (HOOKPROC)CallWndProcRet, hLib, 0);
     if ((_hMouse == NULL) || (_hWndProcRet == NULL)) {
+        DEBUG_PRINTF("%s(%d): hook registration failed, mouse=%p, wndproc=%p, err=%lu\n",
+            __FUNCTION__, __LINE__, _hMouse, _hWndProcRet, GetLastError());
         UnRegisterHook();
         return FALSE;
     }
@@ -106,7 +130,7 @@ BOOL DLLIMPORT RegisterHook(HMODULE hLib) {
 }
 
 void DLLIMPORT UnRegisterHook() {
-    //DEBUG_PRINTF("%s(%d): unregister hook\n", __FUNCTION__, __LINE__);
+    DEBUG_PRINTF("%s(%d): unregister hook\n", __FUNCTION__, __LINE__);
     if (_hMouse) {
         UnhookWindowsHookEx(_hMouse);
         _hMouse = NULL;
@@ -115,4 +139,9 @@ void DLLIMPORT UnRegisterHook() {
         UnhookWindowsHookEx(_hWndProcRet);
         _hWndProcRet = NULL;
     }
+}
+
+void DLLIMPORT SetDebugMode(BOOL enable) {
+    gDebug = enable;
+    DEBUG_PRINTF("%s(%d): debug mode %s\n", __FUNCTION__, __LINE__, enable ? "ON" : "OFF");
 }

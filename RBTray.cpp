@@ -34,6 +34,8 @@ static HWND _hwndHook;
 static HWND _hwndItems[MAXTRAYITEMS];
 static HWND _hwndForMenu;
 
+BOOL gDebug = FALSE;
+
 int FindInTray(HWND hwnd) {
     for (int i = 0; i < MAXTRAYITEMS; i++) {
         if (_hwndItems[i] == hwnd) {
@@ -72,9 +74,11 @@ static bool AddToTray(int i) {
     GetWindowText(_hwndItems[i], nid.szTip, sizeof(nid.szTip) / sizeof(nid.szTip[0]));
     nid.uVersion         = NOTIFYICON_VERSION;
     if (!Shell_NotifyIcon(NIM_ADD, &nid)) {
+        DEBUG_PRINTF("%s: NIM_ADD failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
         return false;
     }
     if (!Shell_NotifyIcon(NIM_SETVERSION, &nid)) {
+        DEBUG_PRINTF("%s: NIM_SETVERSION failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
         Shell_NotifyIcon(NIM_DELETE, &nid);
         return false;
     }
@@ -84,22 +88,30 @@ static bool AddToTray(int i) {
 static bool AddWindowToTray(HWND hwnd) {
     int i = FindInTray(NULL);
     if (i == -1) {
+        DEBUG_PRINTF("%s: tray full, cannot add hwnd=%p\n", __FUNCTION__, hwnd);
         return false;
     }
     _hwndItems[i] = hwnd;
+    DEBUG_PRINTF("%s: hwnd=%p at slot %d\n", __FUNCTION__, hwnd, i);
     return AddToTray(i);
 }
 
 static void MinimizeWindowToTray(HWND hwnd) {
+    DEBUG_PRINTF("%s: hwnd=%p\n", __FUNCTION__, hwnd);
+
     // Don't minimize MDI child windows
     if ((UINT)GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_MDICHILD) {
+        DEBUG_PRINTF("%s: skipping MDI child\n", __FUNCTION__);
         return;
     }
 
     // If hwnd is a child window, find parent window (e.g. minimize button in
     // Office 2007 (ribbon interface) is in a child window)
+    HWND origHwnd = hwnd;
     if ((UINT)GetWindowLongPtr(hwnd, GWL_STYLE) & WS_CHILD) {
-        hwnd = GetAncestor(hwnd, GA_ROOT);
+        HWND parent = GetAncestor(hwnd, GA_ROOT);
+        DEBUG_PRINTF("%s: child window, parent=%p\n", __FUNCTION__, parent);
+        hwnd = parent;
     }
 
     // Hide window before AddWindowToTray call because sometimes RefreshWindowInTray
@@ -111,6 +123,7 @@ static void MinimizeWindowToTray(HWND hwnd) {
     // Add icon to tray if it's not already there
     if (FindInTray(hwnd) == -1) {
         if (!AddWindowToTray(hwnd)) {
+          DEBUG_PRINTF("%s: AddWindowToTray failed for hwnd=%p (orig=%p)\n", __FUNCTION__, hwnd, origHwnd);
           // If there is something wrong with tray icon restore program window.
           ShowWindow(hwnd, SW_SHOW);
           SetForegroundWindow(hwnd);
@@ -126,6 +139,7 @@ static bool RemoveFromTray(int i) {
     nid.hWnd   = _hwndHook;
     nid.uID    = (UINT)i;
     if (!Shell_NotifyIcon(NIM_DELETE, &nid)) {
+        DEBUG_PRINTF("%s: NIM_DELETE failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
         return false;
     }
     return true;
@@ -134,8 +148,10 @@ static bool RemoveFromTray(int i) {
 static bool RemoveWindowFromTray(HWND hwnd) {
     int i = FindInTray(hwnd);
     if (i == -1) {
+        DEBUG_PRINTF("%s: hwnd=%p not found in tray\n", __FUNCTION__, hwnd);
         return false;
     }
+    DEBUG_PRINTF("%s: removing hwnd=%p from slot %d\n", __FUNCTION__, hwnd, i);
     if (!RemoveFromTray(i)) {
         return false;
     }
@@ -144,6 +160,7 @@ static bool RemoveWindowFromTray(HWND hwnd) {
 }
 
 static void RestoreWindowFromTray(HWND hwnd) {
+    DEBUG_PRINTF("%s: restoring hwnd=%p\n", __FUNCTION__, hwnd);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     RemoveWindowFromTray(hwnd);
@@ -232,6 +249,7 @@ BOOL CALLBACK AboutDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
 LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_COMMAND:
+            DEBUG_PRINTF("%s: WM_COMMAND wParam=%llx\n", __FUNCTION__, (long long int)wParam);
             switch (LOWORD(wParam)) {
                 case IDM_RESTORE:
                     RestoreWindowFromTray(_hwndForMenu);
@@ -248,15 +266,19 @@ LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             break;
         case WM_ADDTRAY:
+            DEBUG_PRINTF("%s: WM_ADDTRAY hwnd=%p\n", __FUNCTION__, (HWND)lParam);
             MinimizeWindowToTray((HWND)lParam);
             break;
         case WM_REMTRAY:
+            DEBUG_PRINTF("%s: WM_REMTRAY hwnd=%p\n", __FUNCTION__, (HWND)lParam);
             RestoreWindowFromTray((HWND)lParam);
             break;
         case WM_REFRTRAY:
+            DEBUG_PRINTF("%s: WM_REFRTRAY hwnd=%p\n", __FUNCTION__, (HWND)lParam);
             RefreshWindowInTray((HWND)lParam);
             break;
         case WM_TRAYCMD:
+            DEBUG_PRINTF("%s: WM_TRAYCMD wParam=%llx, lParam=%llx\n", __FUNCTION__, (long long int)wParam, (long long int)lParam);
             switch ((UINT)lParam) {
                 case NIN_SELECT:
                     RestoreWindowFromTray(_hwndItems[wParam]);
@@ -276,9 +298,11 @@ LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (!fgWnd)
                 break;
 
+            DEBUG_PRINTF("%s: WM_HOTKEY, fgWnd=%p\n", __FUNCTION__, fgWnd);
+
             LONG style = GetWindowLong(fgWnd, GWL_STYLE);
             if (!(style & WS_MINIMIZEBOX)) {
-                // skip, no minimize box
+                DEBUG_PRINTF("%s: fgWnd has no WS_MINIMIZEBOX, skipping\n", __FUNCTION__);
                 break;
             }
 
@@ -326,6 +350,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
         if (!wcscmp(argv[a], L"--no-hook")) {
             useHook = false;
         }
+        if (!wcscmp(argv[a], L"--debug")) {
+            gDebug = TRUE;
+        }
     }
 
     _hwndHook = FindWindow(NAME, NAME);
@@ -338,14 +365,21 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
         return 0;
     }
 
+    DEBUG_PRINTF("%s: starting, useHook=%d, debug=%d\n", __FUNCTION__, useHook, gDebug);
+
     if (useHook) {
         if (!(_hLib = LoadLibrary(L"RBHook.dll"))) {
+            DEBUG_PRINTF("%s: failed to load RBHook.dll\n", __FUNCTION__);
             MessageBox(NULL, L"Error loading RBHook.dll.", L"RBTray", MB_OK | MB_ICONERROR);
             return 0;
         }
         if (!RegisterHook(_hLib)) {
+            DEBUG_PRINTF("%s: failed to register hooks\n", __FUNCTION__);
             MessageBox(NULL, L"Error setting hook procedure.", L"RBTray", MB_OK | MB_ICONERROR);
             return 0;
+        }
+        if (gDebug) {
+            SetDebugMode(TRUE);
         }
     }
 
@@ -376,10 +410,12 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
 
     WM_TASKBAR_CREATED = RegisterWindowMessage(L"TaskbarCreated");
 
-    /*BOOL registeredHotKey = RegisterHotKey(_hwndHook, 0, MOD_ALT | MOD_CONTROL, VK_DOWN);
+    BOOL registeredHotKey = RegisterHotKey(_hwndHook, 0, MOD_ALT | MOD_CONTROL, VK_DOWN);
     if (!registeredHotKey) {
-        MessageBox(NULL, L"Couldn't register hotkey", L"RBTray", MB_OK | MB_ICONERROR);
-    }*/
+        DEBUG_PRINTF("%s: RegisterHotKey failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+    } else {
+        DEBUG_PRINTF("%s: hotkey Ctrl+Alt+Down registered\n", __FUNCTION__);
+    }
 
     MSG msg;
     while (GetMessage(&msg, nullptr, 0, 0)) {
@@ -387,9 +423,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
         DispatchMessage(&msg);
     }
 
-    /*if (registeredHotKey) {
+    if (registeredHotKey) {
         UnregisterHotKey(_hwndHook, 0);
-    }*/
+    }
 
     return (int)msg.wParam;
 }

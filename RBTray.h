@@ -20,6 +20,10 @@
 //
 // ****************************************************************************
 
+#include <stdio.h>
+#include <string.h>
+#include <share.h>
+
 #define NAME L"RBTrayHook"
 
 #define WM_ADDTRAY  0x0401
@@ -33,5 +37,38 @@
 
 #define DLLIMPORT __declspec(dllexport)
 
+extern BOOL gDebug;
+
+#pragma warning(disable: 4996)
+
+#define DEBUG_PRINTF(fmt, ...) do { \
+    if (gDebug) { \
+        static bool _init = false; \
+        static FILE * _fp = NULL; \
+        if (!_init) { \
+            _init = true; \
+            AllocConsole(); \
+            SetConsoleTitleA("RBTray Debug"); \
+            freopen("CONOUT$", "w", stderr); \
+            freopen("CONOUT$", "w", stdout); \
+            char path[MAX_PATH]; \
+            GetModuleFileNameA(NULL, path, MAX_PATH); \
+            char * dot = strrchr(path, '.'); \
+            if (dot) *dot = '\0'; \
+            strcat_s(path, MAX_PATH, ".log"); \
+            _fp = _fsopen(path, "a", _SH_DENYNO); \
+        } \
+        char buf[2048]; \
+        snprintf(buf, sizeof(buf), fmt, ##__VA_ARGS__); \
+        OutputDebugStringA(buf); \
+        fprintf(stderr, "%s", buf); \
+        if (_fp) { \
+            fprintf(_fp, "%s", buf); \
+            fflush(_fp); \
+        } \
+    } \
+} while (0)
+
 BOOL DLLIMPORT RegisterHook(HMODULE);
 void DLLIMPORT UnRegisterHook();
+void DLLIMPORT SetDebugMode(BOOL);
