@@ -32,65 +32,92 @@ static HWND _hLastHit = NULL;
 
 BOOL gDebug = FALSE;
 
+static BOOL IsInTitleBarButtonArea(HWND hwnd, POINT pt) {
+    if (GetWindowLong(hwnd, GWL_STYLE) & WS_CHILD) {
+        hwnd = GetAncestor(hwnd, GA_ROOT);
+    }
+
+    // Skip MDI child windows
+    if (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_MDICHILD) {
+        return FALSE;
+    }
+
+    RECT rc;
+    GetWindowRect(hwnd, &rc);
+    int relX = pt.x - rc.left;
+    int relY = pt.y - rc.top;
+    int winW = rc.right - rc.left;
+
+    return (relY >= 0) && (relY < 30) && (relX > winW - 120);
+}
+
 // Works for 32-bit and 64-bit apps
 LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0) {
         MOUSEHOOKSTRUCT * info = (MOUSEHOOKSTRUCT *)lParam;
 
-        if ((wParam == WM_NCRBUTTONDOWN) || (wParam == WM_NCRBUTTONUP)) {
+        BOOL isNcRightBtn = (wParam == WM_NCRBUTTONDOWN) || (wParam == WM_NCRBUTTONUP);
+        BOOL isRightBtn = (wParam == WM_RBUTTONDOWN) || (wParam == WM_RBUTTONUP);
+        BOOL isDown = (wParam == WM_NCRBUTTONDOWN) || (wParam == WM_RBUTTONDOWN);
+
+        if (isNcRightBtn) {
             DEBUG_PRINTF("%s(%d): wParam=%llx, hwnd=%p, hitTest=%u, pt=(%ld,%ld)\n",
                 __FUNCTION__, __LINE__, (long long int)wParam,
                 info->hwnd, info->wHitTestCode, info->pt.x, info->pt.y);
+        }
 
-            if (info->wHitTestCode == HTCLIENT) {
-                DEBUG_PRINTF("%s(%d): ignoring client hit test code for non-client message\n", __FUNCTION__, __LINE__);
-            } else {
-                BOOL shiftKeyDown = (GetKeyState(VK_SHIFT) & 0x8000) ? TRUE : FALSE;
-                BOOL isHit = (info->wHitTestCode == HTMINBUTTON) || ((info->wHitTestCode == HTCAPTION) && shiftKeyDown);
-                char hitDesc[64];
-                switch (info->wHitTestCode) {
-                    case HTMINBUTTON: strcpy_s(hitDesc, "HTMINBUTTON"); break;
-                    case HTCAPTION:   strcpy_s(hitDesc, "HTCAPTION");   break;
-                    case HTCLIENT:    strcpy_s(hitDesc, "HTCLIENT");    break;
-                    case HTSYSMENU:   strcpy_s(hitDesc, "HTSYSMENU");   break;
-                    case HTNOWHERE:   strcpy_s(hitDesc, "HTNOWHERE");   break;
-                    case HTTOP:       strcpy_s(hitDesc, "HTTOP");       break;
-                    case HTTOPLEFT:   strcpy_s(hitDesc, "HTTOPLEFT");   break;
-                    case HTTOPRIGHT:  strcpy_s(hitDesc, "HTTOPRIGHT");  break;
-                    case HTBOTTOM:    strcpy_s(hitDesc, "HTBOTTOM");    break;
-                    case HTBOTTOMLEFT: strcpy_s(hitDesc, "HTBOTTOMLEFT"); break;
-                    case HTBOTTOMRIGHT: strcpy_s(hitDesc, "HTBOTTOMRIGHT"); break;
-                    case HTLEFT:      strcpy_s(hitDesc, "HTLEFT");      break;
-                    case HTRIGHT:     strcpy_s(hitDesc, "HTRIGHT");     break;
-                    case HTCLOSE:     strcpy_s(hitDesc, "HTCLOSE");     break;
-                    case HTMAXBUTTON: strcpy_s(hitDesc, "HTMAXBUTTON"); break;
-                    case HTHELP:      strcpy_s(hitDesc, "HTHELP");      break;
-                    case HTMENU:      strcpy_s(hitDesc, "HTMENU");      break;
-                    default:          snprintf(hitDesc, sizeof(hitDesc), "%u", info->wHitTestCode); break;
-                }
-                DEBUG_PRINTF("%s(%d): shift=%d, hitTestCode=%s, isHit=%d\n",
-                    __FUNCTION__, __LINE__, shiftKeyDown, hitDesc, isHit);
+        BOOL hit = FALSE;
+        if (isNcRightBtn) {
+            BOOL shiftKeyDown = (GetKeyState(VK_SHIFT) & 0x8000) ? TRUE : FALSE;
+            hit = (info->wHitTestCode == HTMINBUTTON) ||
+                  ((info->wHitTestCode == HTCAPTION) && shiftKeyDown) ||
+                  ((info->wHitTestCode == HTCLIENT) && IsInTitleBarButtonArea(info->hwnd, info->pt));
 
-                if ((wParam == WM_NCRBUTTONDOWN) && isHit) {
-                    DEBUG_PRINTF("%s(%d): down hit\n", __FUNCTION__, __LINE__);
-                    _hLastHit = info->hwnd;
-                    return 1;
-                } else if ((wParam == WM_NCRBUTTONUP) && isHit) {
-                    DEBUG_PRINTF("%s(%d): up hit\n", __FUNCTION__, __LINE__);
-                    if (info->hwnd == _hLastHit) {
-                        DEBUG_PRINTF("%s(%d): up hit match, posting WM_ADDTRAY\n", __FUNCTION__, __LINE__);
-                        PostMessage(FindWindow(NAME, NAME), WM_ADDTRAY, 0, (LPARAM)info->hwnd);
-                    }
-                    _hLastHit = NULL;
-                    return 1;
-                } else {
-                    DEBUG_PRINTF("%s(%d): miss\n", __FUNCTION__, __LINE__);
-                    _hLastHit = NULL;
-                }
+            char hitDesc[64];
+            switch (info->wHitTestCode) {
+                case HTMINBUTTON: strcpy_s(hitDesc, "HTMINBUTTON"); break;
+                case HTCAPTION:   strcpy_s(hitDesc, "HTCAPTION");   break;
+                case HTCLIENT:    strcpy_s(hitDesc, "HTCLIENT");    break;
+                case HTSYSMENU:   strcpy_s(hitDesc, "HTSYSMENU");   break;
+                case HTNOWHERE:   strcpy_s(hitDesc, "HTNOWHERE");   break;
+                case HTTOP:       strcpy_s(hitDesc, "HTTOP");       break;
+                case HTTOPLEFT:   strcpy_s(hitDesc, "HTTOPLEFT");   break;
+                case HTTOPRIGHT:  strcpy_s(hitDesc, "HTTOPRIGHT");  break;
+                case HTBOTTOM:    strcpy_s(hitDesc, "HTBOTTOM");    break;
+                case HTBOTTOMLEFT: strcpy_s(hitDesc, "HTBOTTOMLEFT"); break;
+                case HTBOTTOMRIGHT: strcpy_s(hitDesc, "HTBOTTOMRIGHT"); break;
+                case HTLEFT:      strcpy_s(hitDesc, "HTLEFT");      break;
+                case HTRIGHT:     strcpy_s(hitDesc, "HTRIGHT");     break;
+                case HTCLOSE:     strcpy_s(hitDesc, "HTCLOSE");     break;
+                case HTMAXBUTTON: strcpy_s(hitDesc, "HTMAXBUTTON"); break;
+                case HTHELP:      strcpy_s(hitDesc, "HTHELP");      break;
+                case HTMENU:      strcpy_s(hitDesc, "HTMENU");      break;
+                default:          snprintf(hitDesc, sizeof(hitDesc), "%u", info->wHitTestCode); break;
             }
-        } else if ((wParam == WM_RBUTTONDOWN) || (wParam == WM_RBUTTONUP)) {
-            DEBUG_PRINTF("%s(%d): WM_RBUTTONDOWN/UP in client area, hwnd=%p, pt=(%ld,%ld)\n",
-                __FUNCTION__, __LINE__, info->hwnd, info->pt.x, info->pt.y);
+            DEBUG_PRINTF("%s(%d): shift=%d, hitTestCode=%s, isHit=%d\n",
+                __FUNCTION__, __LINE__, shiftKeyDown, hitDesc, hit);
+        } else if (isRightBtn) {
+            hit = IsInTitleBarButtonArea(info->hwnd, info->pt);
+            DEBUG_PRINTF("%s(%d): WM_RBUTTONDOWN/UP in client area, hwnd=%p, pt=(%ld,%ld), isHit=%d\n",
+                __FUNCTION__, __LINE__, info->hwnd, info->pt.x, info->pt.y, hit);
+        }
+
+        if (hit) {
+            if (isDown) {
+                DEBUG_PRINTF("%s(%d): down hit\n", __FUNCTION__, __LINE__);
+                _hLastHit = info->hwnd;
+                return 1;
+            } else {
+                DEBUG_PRINTF("%s(%d): up hit\n", __FUNCTION__, __LINE__);
+                if (info->hwnd == _hLastHit) {
+                    DEBUG_PRINTF("%s(%d): up hit match, posting WM_ADDTRAY\n", __FUNCTION__, __LINE__);
+                    PostMessage(FindWindow(NAME, NAME), WM_ADDTRAY, 0, (LPARAM)info->hwnd);
+                }
+                _hLastHit = NULL;
+                return 1;
+            }
+        } else if (isNcRightBtn || isRightBtn) {
+            DEBUG_PRINTF("%s(%d): miss\n", __FUNCTION__, __LINE__);
             _hLastHit = NULL;
         }
 
