@@ -21,6 +21,10 @@
 // ****************************************************************************
 
 #include <windows.h>
+#include <windowsx.h>
+#include <map>
+#include <string>
+#include <vector>
 #include "RBTray.h"
 #include "resource.h"
 
@@ -38,6 +42,250 @@ static int _stackCount = 0;
 
 BOOL gDebug = FALSE;
 BOOL gPaused = FALSE;
+
+// -- Language support --------------------------------------------------------
+
+struct LanguageInfo {
+    LPCWSTR code;
+    LPCWSTR nativeName;
+};
+
+static const LanguageInfo g_languages[] = {
+    { L"auto",  L"__system__" },
+    { L"en",    L"English" },
+    { L"zh-CN", L"\u4E2D\u6587" },
+};
+static const int g_languageCount = sizeof(g_languages) / sizeof(g_languages[0]);
+
+static int g_currentLanguage = 0;
+static std::map<std::wstring, std::wstring> g_strings;
+
+static void SkipWhitespace(const char *& p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+}
+
+static bool ParseJsonStringValue(const char *& p, std::wstring & out) {
+    if (*p != '"') return false;
+    p++;
+
+    std::string utf8;
+    while (*p && *p != '"') {
+        if (*p == '\\') {
+            p++;
+            switch (*p) {
+                case '"': utf8 += '"'; break;
+                case '\\': utf8 += '\\'; break;
+                case '/': utf8 += '/'; break;
+                case 'n': utf8 += '\n'; break;
+                case 'r': utf8 += '\r'; break;
+                case 't': utf8 += '\t'; break;
+                case 'u': {
+                    utf8 += '\\'; utf8 += 'u';
+                    for (int i = 0; i < 4 && *(p + 1); i++) { p++; utf8 += *p; }
+                    break;
+                }
+                default: utf8 += *p; break;
+            }
+            p++;
+        } else {
+            utf8 += *p;
+            p++;
+        }
+    }
+    if (*p != '"') return false;
+    p++;
+
+    int wideLen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.length(), NULL, 0);
+    if (wideLen <= 0) return false;
+    out.resize(wideLen);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.length(), &out[0], wideLen);
+    return true;
+}
+
+static bool LoadLanguageFromJson(const char * jsonData, size_t size, std::map<std::wstring, std::wstring> & strings) {
+    const char * p = jsonData;
+
+    if (size >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
+        p += 3;
+    }
+
+    SkipWhitespace(p);
+    if (*p != '{') return false;
+    p++;
+
+    while (*p) {
+        SkipWhitespace(p);
+        if (*p == '}') { p++; return true; }
+
+        std::wstring key;
+        if (!ParseJsonStringValue(p, key)) return false;
+
+        SkipWhitespace(p);
+        if (*p != ':') return false;
+        p++;
+
+        SkipWhitespace(p);
+        std::wstring value;
+        if (!ParseJsonStringValue(p, value)) return false;
+
+        strings[key] = value;
+
+        SkipWhitespace(p);
+        if (*p == ',') { p++; continue; }
+        if (*p == '}') { p++; return true; }
+        return false;
+    }
+
+    return false;
+}
+
+static void GetExeDir(wchar_t * dir, DWORD size);
+
+static bool LoadLanguageFile(int index) {
+    wchar_t filePath[MAX_PATH];
+    GetExeDir(filePath, MAX_PATH);
+    wcscat_s(filePath, L"\\lang\\");
+    wcscat_s(filePath, g_languages[index].code);
+    wcscat_s(filePath, L".json");
+
+    HANDLE hFile = CreateFile(filePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        DEBUG_PRINTF("%s: failed to open language file %ls\n", __FUNCTION__, filePath);
+        return false;
+    }
+
+    DWORD fileSize = GetFileSize(hFile, NULL);
+    if (fileSize == 0 || fileSize == INVALID_FILE_SIZE) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    std::vector<char> buffer(fileSize + 1);
+    DWORD bytesRead;
+    if (!ReadFile(hFile, buffer.data(), fileSize, &bytesRead, NULL)) {
+        CloseHandle(hFile);
+        return false;
+    }
+    CloseHandle(hFile);
+    buffer[fileSize] = '\0';
+
+    std::map<std::wstring, std::wstring> newStrings;
+    if (!LoadLanguageFromJson(buffer.data(), fileSize, newStrings)) {
+        DEBUG_PRINTF("%s: failed to parse language file %ls\n", __FUNCTION__, filePath);
+        return false;
+    }
+
+    g_strings.swap(newStrings);
+    return true;
+}
+
+static LPCWSTR GetStr(LPCWSTR key) {
+    auto it = g_strings.find(key);
+    if (it != g_strings.end()) {
+        return it->second.c_str();
+    }
+    return key;
+}
+
+static int DetectSystemLanguage() {
+    LANGID langId = GetUserDefaultUILanguage();
+    switch (PRIMARYLANGID(langId)) {
+        case LANG_CHINESE:
+            if (SUBLANGID(langId) == SUBLANG_CHINESE_SIMPLIFIED) {
+                for (int i = 0; i < g_languageCount; i++) {
+                    if (!wcscmp(g_languages[i].code, L"zh-CN")) return i;
+                }
+            }
+            break;
+    }
+    for (int i = 0; i < g_languageCount; i++) {
+        if (!wcscmp(g_languages[i].code, L"en")) return i;
+    }
+    return 1;
+}
+
+static void GetExeDir(wchar_t * dir, DWORD size) {
+    GetModuleFileName(NULL, dir, size);
+    wchar_t * lastBackslash = wcsrchr(dir, L'\\');
+    if (lastBackslash) *lastBackslash = L'\0';
+}
+
+static int LoadLanguagePreference() {
+    wchar_t settingsPath[MAX_PATH];
+    GetExeDir(settingsPath, MAX_PATH);
+    wcscat_s(settingsPath, L"\\settings.json");
+
+    HANDLE hFile = CreateFile(settingsPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return DetectSystemLanguage();
+    }
+
+    DWORD fileSize = GetFileSize(hFile, NULL);
+    if (fileSize == 0 || fileSize == INVALID_FILE_SIZE) {
+        CloseHandle(hFile);
+        return DetectSystemLanguage();
+    }
+
+    std::vector<char> buffer(fileSize + 1);
+    DWORD bytesRead;
+    if (!ReadFile(hFile, buffer.data(), fileSize, &bytesRead, NULL)) {
+        CloseHandle(hFile);
+        return DetectSystemLanguage();
+    }
+    CloseHandle(hFile);
+    buffer[fileSize] = '\0';
+
+    std::map<std::wstring, std::wstring> settings;
+    if (LoadLanguageFromJson(buffer.data(), fileSize, settings)) {
+        auto it = settings.find(L"language");
+        if (it != settings.end()) {
+            for (int i = 0; i < g_languageCount; i++) {
+                if (!wcscmp(it->second.c_str(), g_languages[i].code)) {
+                    return i;
+                }
+            }
+        }
+    }
+    return DetectSystemLanguage();
+}
+
+static void SaveLanguagePreference() {
+    wchar_t settingsPath[MAX_PATH];
+    GetExeDir(settingsPath, MAX_PATH);
+    wcscat_s(settingsPath, L"\\settings.json");
+
+    char utf8[64];
+    int wideLen = (int)wcslen(g_languages[g_currentLanguage].code);
+    int utf8Len = WideCharToMultiByte(CP_UTF8, 0, g_languages[g_currentLanguage].code, wideLen, utf8, sizeof(utf8) - 1, NULL, NULL);
+    if (utf8Len <= 0) return;
+    utf8[utf8Len] = '\0';
+
+    char json[128];
+    snprintf(json, sizeof(json), "{\n\t\"language\": \"%s\"\n}\n", utf8);
+
+    HANDLE hFile = CreateFile(settingsPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) return;
+
+    DWORD bytesWritten;
+    WriteFile(hFile, json, (DWORD)strlen(json), &bytesWritten, NULL);
+    CloseHandle(hFile);
+}
+
+static void InitLanguage() {
+    g_currentLanguage = LoadLanguagePreference();
+    int loadIdx = g_currentLanguage;
+    if (loadIdx == 0) {
+        loadIdx = DetectSystemLanguage();
+        if (loadIdx < 1 || loadIdx >= g_languageCount) loadIdx = 1;
+    }
+    if (!LoadLanguageFile(loadIdx)) {
+        DEBUG_PRINTF("%s: failed to load language %d, trying English\n", __FUNCTION__, loadIdx);
+        loadIdx = 1;
+        LoadLanguageFile(1);
+    }
+}
+
+// -- Existing helpers --------------------------------------------------------
 
 int FindInTray(HWND hwnd) {
     for (int i = 0; i < MAXTRAYITEMS; i++) {
@@ -74,41 +322,43 @@ static void RemoveFromStack(HWND hwnd) {
 static bool AddGlobalTrayIcon() {
     NOTIFYICONDATA nid;
     ZeroMemory(&nid, sizeof(nid));
-    nid.cbSize           = NOTIFYICONDATA_V2_SIZE;
+    nid.cbSize           = sizeof(nid);
     nid.hWnd             = _hwndHook;
     nid.uID              = GLOBAL_TRAY_ID;
     nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYCMD;
     nid.uVersion         = NOTIFYICON_VERSION;
     nid.hIcon            = LoadIcon(_hInstance, MAKEINTRESOURCE(IDI_RBTRAY));
-    wcscpy_s(nid.szTip, L"RBTray");
+    wcscpy_s(nid.szTip, GetStr(L"trayNormal"));
     if (!Shell_NotifyIcon(NIM_ADD, &nid)) {
-        DEBUG_PRINTF("%s: NIM_ADD failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+        DEBUG_PRINTF("%s: NIM_ADD failed for global icon, GetLastError=%lu\n", __FUNCTION__, GetLastError());
         return false;
     }
+    DEBUG_PRINTF("%s: NIM_ADD succeeded for global icon\n", __FUNCTION__);
     if (!Shell_NotifyIcon(NIM_SETVERSION, &nid)) {
-        DEBUG_PRINTF("%s: NIM_SETVERSION failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+        DEBUG_PRINTF("%s: NIM_SETVERSION failed for global icon, GetLastError=%lu\n", __FUNCTION__, GetLastError());
         Shell_NotifyIcon(NIM_DELETE, &nid);
         return false;
     }
+    DEBUG_PRINTF("%s: NIM_SETVERSION succeeded for global icon\n", __FUNCTION__);
     return true;
 }
 
 static void UpdateGlobalTrayTip() {
     NOTIFYICONDATA nid;
     ZeroMemory(&nid, sizeof(nid));
-    nid.cbSize = NOTIFYICONDATA_V2_SIZE;
+    nid.cbSize = sizeof(nid);
     nid.hWnd   = _hwndHook;
     nid.uID    = GLOBAL_TRAY_ID;
     nid.uFlags = NIF_TIP;
-    wcscpy_s(nid.szTip, gPaused ? L"RBTray (Paused)" : L"RBTray");
+    wcscpy_s(nid.szTip, gPaused ? GetStr(L"trayPaused") : GetStr(L"trayNormal"));
     Shell_NotifyIcon(NIM_MODIFY, &nid);
 }
 
 static void RemoveGlobalTrayIcon() {
     NOTIFYICONDATA nid;
     ZeroMemory(&nid, sizeof(nid));
-    nid.cbSize = NOTIFYICONDATA_V2_SIZE;
+    nid.cbSize = sizeof(nid);
     nid.hWnd   = _hwndHook;
     nid.uID    = GLOBAL_TRAY_ID;
     Shell_NotifyIcon(NIM_DELETE, &nid);
@@ -134,7 +384,8 @@ HICON GetWindowIcon(HWND hwnd) {
 static bool AddToTray(int i) {
     NOTIFYICONDATA nid;
     ZeroMemory(&nid, sizeof(nid));
-    nid.cbSize           = NOTIFYICONDATA_V2_SIZE;
+    nid.cbSize           = sizeof(nid);
+
     nid.hWnd             = _hwndHook;
     nid.uID              = (UINT)i;
     nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -143,14 +394,16 @@ static bool AddToTray(int i) {
     GetWindowText(_hwndItems[i], nid.szTip, sizeof(nid.szTip) / sizeof(nid.szTip[0]));
     nid.uVersion         = NOTIFYICON_VERSION;
     if (!Shell_NotifyIcon(NIM_ADD, &nid)) {
-        DEBUG_PRINTF("%s: NIM_ADD failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+        DEBUG_PRINTF("%s: NIM_ADD failed for slot %d, GetLastError=%lu\n", __FUNCTION__, i, GetLastError());
         return false;
     }
+    DEBUG_PRINTF("%s: NIM_ADD succeeded for slot %d\n", __FUNCTION__, i);
     if (!Shell_NotifyIcon(NIM_SETVERSION, &nid)) {
-        DEBUG_PRINTF("%s: NIM_SETVERSION failed, GetLastError=%lu\n", __FUNCTION__, GetLastError());
+        DEBUG_PRINTF("%s: NIM_SETVERSION failed for slot %d, GetLastError=%lu\n", __FUNCTION__, i, GetLastError());
         Shell_NotifyIcon(NIM_DELETE, &nid);
         return false;
     }
+    DEBUG_PRINTF("%s: NIM_SETVERSION succeeded for slot %d\n", __FUNCTION__, i);
     return true;
 }
 
@@ -173,14 +426,11 @@ static void MinimizeWindowToTray(HWND hwnd) {
         return;
     }
 
-    // Don't minimize MDI child windows
     if ((UINT)GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_MDICHILD) {
         DEBUG_PRINTF("%s: skipping MDI child\n", __FUNCTION__);
         return;
     }
 
-    // If hwnd is a child window, find parent window (e.g. minimize button in
-    // Office 2007 (ribbon interface) is in a child window)
     HWND origHwnd = hwnd;
     if ((UINT)GetWindowLongPtr(hwnd, GWL_STYLE) & WS_CHILD) {
         HWND parent = GetAncestor(hwnd, GA_ROOT);
@@ -188,17 +438,36 @@ static void MinimizeWindowToTray(HWND hwnd) {
         hwnd = parent;
     }
 
-    // Hide window before AddWindowToTray call because sometimes RefreshWindowInTray
-    // can be called from inside ShowWindow before program window is actually hidden
-    // and as a result RemoveWindowFromTray is called which immediately removes just
-    // added tray icon.
-    ShowWindow(hwnd, SW_HIDE);
+    // First minimize to make the application think it was normally minimized
+    ShowWindow(hwnd, SW_MINIMIZE);
 
-    // Add icon to tray if it's not already there
+    // Wait a brief moment for the minimize to settle
+    DWORD tick = GetTickCount();
+    MSG msg;
+    while (GetTickCount() - tick < 100) {
+        while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+        Sleep(1);
+    }
+
+    // Now hide the window
+    ShowWindow(hwnd, SW_HIDE);
+    BOOL stillVisible = IsWindowVisible(hwnd);
+    DEBUG_PRINTF("%s: after minimize+hide, stillVisible=%d for hwnd=%p\n",
+        __FUNCTION__, stillVisible, hwnd);
+    if (stillVisible) {
+        // Fallback: direct hide attempts
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+        ShowWindowAsync(hwnd, SW_HIDE);
+        stillVisible = IsWindowVisible(hwnd);
+        DEBUG_PRINTF("%s: after fallback hide, stillVisible=%d\n", __FUNCTION__, stillVisible);
+    }
+
     if (FindInTray(hwnd) == -1) {
         if (!AddWindowToTray(hwnd)) {
           DEBUG_PRINTF("%s: AddWindowToTray failed for hwnd=%p (orig=%p)\n", __FUNCTION__, hwnd, origHwnd);
-          // If there is something wrong with tray icon restore program window.
           ShowWindow(hwnd, SW_SHOW);
           SetForegroundWindow(hwnd);
           return;
@@ -211,7 +480,7 @@ static void MinimizeWindowToTray(HWND hwnd) {
 static bool RemoveFromTray(int i) {
     NOTIFYICONDATA nid;
     ZeroMemory(&nid, sizeof(nid));
-    nid.cbSize = NOTIFYICONDATA_V2_SIZE;
+    nid.cbSize = sizeof(nid);
     nid.hWnd   = _hwndHook;
     nid.uID    = (UINT)i;
     if (!Shell_NotifyIcon(NIM_DELETE, &nid)) {
@@ -265,8 +534,6 @@ static void RestoreAllWindowsFromTray() {
 }
 
 static void CloseWindowFromTray(HWND hwnd) {
-    // Use PostMessage to avoid blocking if the program brings up a dialog on exit.
-    // Also, Explorer windows ignore WM_CLOSE messages from SendMessage.
     PostMessage(hwnd, WM_CLOSE, 0, 0);
 
     Sleep(50);
@@ -275,7 +542,6 @@ static void CloseWindowFromTray(HWND hwnd) {
     }
 
     if (!IsWindow(hwnd)) {
-        // Closed successfully
         RemoveWindowFromTray(hwnd);
     }
 }
@@ -290,7 +556,7 @@ void RefreshWindowInTray(HWND hwnd) {
     } else {
         NOTIFYICONDATA nid;
         ZeroMemory(&nid, sizeof(nid));
-        nid.cbSize = NOTIFYICONDATA_V2_SIZE;
+        nid.cbSize = sizeof(nid);
         nid.hWnd   = _hwndHook;
         nid.uID    = (UINT)i;
         nid.uFlags = NIF_TIP;
@@ -301,16 +567,16 @@ void RefreshWindowInTray(HWND hwnd) {
 
 static void BuildPopupMenu(HMENU hMenu, bool hasWindow) {
     if (hasWindow) {
-        AppendMenu(hMenu, MF_STRING, IDM_RESTORE, L"Restore Window");
-        AppendMenu(hMenu, MF_STRING, IDM_CLOSE,   L"Close Window");
+        AppendMenu(hMenu, MF_STRING, IDM_RESTORE, GetStr(L"restoreWindow"));
+        AppendMenu(hMenu, MF_STRING, IDM_CLOSE,   GetStr(L"closeWindow"));
         AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
     }
-    AppendMenu(hMenu, MF_STRING, IDM_SETTINGS, L"Settings");
+    AppendMenu(hMenu, MF_STRING, IDM_SETTINGS, GetStr(L"settings"));
     AppendMenu(hMenu, MF_STRING, gPaused ? IDM_PAUSE : IDM_PAUSE,
-        gPaused ? L"Resume" : L"Pause");
+        gPaused ? GetStr(L"resume") : GetStr(L"pause"));
     AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMenu(hMenu, MF_STRING, IDM_ABOUT,   L"About RBTray");
-    AppendMenu(hMenu, MF_STRING, IDM_EXIT,    L"Exit RBTray");
+    AppendMenu(hMenu, MF_STRING, IDM_ABOUT,   GetStr(L"about"));
+    AppendMenu(hMenu, MF_STRING, IDM_EXIT,    GetStr(L"exit"));
 }
 
 void ExecuteMenu() {
@@ -319,7 +585,7 @@ void ExecuteMenu() {
 
     hMenu = CreatePopupMenu();
     if (!hMenu) {
-        MessageBox(NULL, L"Error creating menu.", L"RBTray", MB_OK | MB_ICONERROR);
+        MessageBox(NULL, GetStr(L"errorCreatingMenu"), GetStr(L"trayNormal"), MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -336,6 +602,16 @@ void ExecuteMenu() {
 
 BOOL CALLBACK AboutDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
     switch (Msg) {
+        case WM_INITDIALOG:
+            SetWindowText(hWnd, GetStr(L"aboutTitle"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE1, GetStr(L"aboutLine1"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE2, GetStr(L"aboutLine2"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE3, GetStr(L"aboutLine3"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE4, GetStr(L"aboutLine4"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE5, GetStr(L"aboutLine5"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE6, GetStr(L"aboutLine6"));
+            SetDlgItemText(hWnd, IDC_ABOUT_LINE7, GetStr(L"aboutLine7"));
+            break;
         case WM_CLOSE:
             PostMessage(hWnd, WM_COMMAND, IDCANCEL, 0);
             break;
@@ -358,8 +634,18 @@ BOOL CALLBACK AboutDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
 BOOL CALLBACK SettingsDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
     switch (Msg) {
         case WM_INITDIALOG:
-            SetDlgItemText(hWnd, IDC_STATUS_TEXT, gPaused ? L"Status: Paused" : L"Status: Running");
-            CheckDlgButton(hWnd, IDC_PAUSE_CHECK, gPaused ? BST_CHECKED : BST_UNCHECKED);
+            SetWindowText(hWnd, GetStr(L"settingsTitle"));
+            SetDlgItemText(hWnd, IDC_STATUS_TEXT, gPaused ? GetStr(L"statusPaused") : GetStr(L"statusRunning"));
+            SetDlgItemText(hWnd, IDC_PAUSE_CHECK, GetStr(L"pauseMinimize"));
+            SetDlgItemText(hWnd, IDC_LANGUAGE_STATIC, GetStr(L"language"));
+            {
+                HWND hLangCombo = GetDlgItem(hWnd, IDC_LANGUAGE_COMBO);
+                ComboBox_AddString(hLangCombo, GetStr(L"language_system"));
+                for (int i = 1; i < g_languageCount; i++) {
+                    ComboBox_AddString(hLangCombo, g_languages[i].nativeName);
+                }
+                ComboBox_SetCurSel(hLangCombo, g_currentLanguage);
+            }
             break;
         case WM_CLOSE:
             PostMessage(hWnd, WM_COMMAND, IDOK, 0);
@@ -368,6 +654,24 @@ BOOL CALLBACK SettingsDlgProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
             switch (LOWORD(wParam)) {
                 case IDOK:
                 {
+                    HWND hLangCombo = GetDlgItem(hWnd, IDC_LANGUAGE_COMBO);
+                    int sel = ComboBox_GetCurSel(hLangCombo);
+                    if (sel != CB_ERR && sel != g_currentLanguage) {
+                        g_currentLanguage = sel;
+                        int loadIdx = g_currentLanguage;
+                        if (loadIdx == 0) {
+                            loadIdx = DetectSystemLanguage();
+                            if (loadIdx < 1 || loadIdx >= g_languageCount) loadIdx = 1;
+                        }
+                        if (LoadLanguageFile(loadIdx)) {
+                            SaveLanguagePreference();
+                        } else {
+                            g_currentLanguage = 0;
+                            LoadLanguageFile(1);
+                        }
+                        UpdateGlobalTrayTip();
+                    }
+
                     BOOL pauseChecked = IsDlgButtonChecked(hWnd, IDC_PAUSE_CHECK) == BST_CHECKED;
                     if (pauseChecked != gPaused) {
                         gPaused = pauseChecked;
@@ -471,18 +775,30 @@ LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_HOTKEY:
         {
             if (wParam == 1) {
-                // Ctrl+Alt+Up: restore last minimized window
                 DEBUG_PRINTF("%s: WM_HOTKEY restore last\n", __FUNCTION__);
                 RestoreLastWindowFromTray();
                 break;
             }
 
-            // wParam == 0: Ctrl+Alt+Down: minimize foreground window
             HWND fgWnd = GetForegroundWindow();
             if (!fgWnd)
                 break;
 
-            DEBUG_PRINTF("%s: WM_HOTKEY minimize, fgWnd=%p\n", __FUNCTION__, fgWnd);
+            DEBUG_PRINTF("%s: WM_HOTKEY minimize, fgWnd=%p, visible=%d\n",
+                __FUNCTION__, fgWnd, IsWindowVisible(fgWnd));
+
+            // If window is already hidden (but somehow not in tray), skip
+            if (!IsWindowVisible(fgWnd)) {
+                DEBUG_PRINTF("%s: fgWnd already hidden\n", __FUNCTION__);
+                break;
+            }
+
+            // If already in tray but visible again, re-hide via MinimizeWindowToTray
+            if (FindInTray(fgWnd) != -1) {
+                DEBUG_PRINTF("%s: fgWnd in tray but visible, re-hiding\n", __FUNCTION__);
+                MinimizeWindowToTray(fgWnd);
+                break;
+            }
 
             LONG style = GetWindowLong(fgWnd, GWL_STYLE);
             if (!(style & WS_MINIMIZEBOX)) {
@@ -546,22 +862,24 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
         if (shouldExit) {
             PostMessage(_hwndHook, WM_CLOSE, 0, 0);
         } else {
-            MessageBox(NULL, L"RBTray is already running.", L"RBTray", MB_OK | MB_ICONINFORMATION);
+            MessageBox(NULL, GetStr(L"alreadyRunning"), GetStr(L"trayNormal"), MB_OK | MB_ICONINFORMATION);
         }
         return 0;
     }
+
+    InitLanguage();
 
     DEBUG_PRINTF("%s: starting, useHook=%d, debug=%d\n", __FUNCTION__, useHook, gDebug);
 
     if (useHook) {
         if (!(_hLib = LoadLibrary(L"RBHook.dll"))) {
             DEBUG_PRINTF("%s: failed to load RBHook.dll\n", __FUNCTION__);
-            MessageBox(NULL, L"Error loading RBHook.dll.", L"RBTray", MB_OK | MB_ICONERROR);
+            MessageBox(NULL, GetStr(L"errorLoadingDll"), GetStr(L"trayNormal"), MB_OK | MB_ICONERROR);
             return 0;
         }
         if (!RegisterHook(_hLib)) {
             DEBUG_PRINTF("%s: failed to register hooks\n", __FUNCTION__);
-            MessageBox(NULL, L"Error setting hook procedure.", L"RBTray", MB_OK | MB_ICONERROR);
+            MessageBox(NULL, GetStr(L"errorSettingHook"), GetStr(L"trayNormal"), MB_OK | MB_ICONERROR);
             return 0;
         }
         if (gDebug) {
@@ -581,12 +899,12 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*
     wc.lpszMenuName  = NULL;
     wc.lpszClassName = NAME;
     if (!RegisterClass(&wc)) {
-        MessageBox(NULL, L"Error creating window class", L"RBTray", MB_OK | MB_ICONERROR);
+        MessageBox(NULL, GetStr(L"errorCreatingWindow"), GetStr(L"trayNormal"), MB_OK | MB_ICONERROR);
         return 0;
     }
 
     if (!(_hwndHook = CreateWindow(NAME, NAME, WS_OVERLAPPED, 0, 0, 0, 0, (HWND)NULL, (HMENU)NULL, (HINSTANCE)hInstance, (LPVOID)NULL))) {
-        MessageBox(NULL, L"Error creating window", L"RBTray", MB_OK | MB_ICONERROR);
+        MessageBox(NULL, GetStr(L"errorCreatingWindow"), GetStr(L"trayNormal"), MB_OK | MB_ICONERROR);
         return 0;
     }
 

@@ -5,7 +5,7 @@
 - Visual Studio solution: `RBTray.sln` — two projects:
   - **RBTray.exe** (Application) — `RBTray.cpp` + `RBTray.h`
   - **RBHook.dll** (DynamicLibrary) — `RBHook.cpp`
-- **Release only** (no Debug configs). Platforms: `x64` / `Win32` (outputs to `x64/` and `x86/` dirs).
+- **Release only** (no Debug configs). Platforms: `x64` / `Win32` (outputs to `build/x64/` and `build/x86/` dirs).
 - PlatformToolset `v143` (VS 2022), WindowsTargetPlatformVersion `10.0`.
 - Open in VS or build via MSBuild:
   ```
@@ -20,7 +20,8 @@ RBTray.exe [--no-hook] [--exit]
 
 - `--no-hook`: skip loading RBHook.dll; only the hotkey method works.
 - `--exit`: signal the running instance to quit.
-- RBHook.dll must be in the same directory as RBTray.exe.
+- RBHook.dll and `lang/` directory must be in the same directory as RBTray.exe.
+- `lang/` is auto-copied to the output directory during build (via `CopyLangFiles` MSBuild target).
 
 ## Architecture
 

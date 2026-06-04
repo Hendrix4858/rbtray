@@ -23,4 +23,4 @@
 !/**/RBTray.exe
 *.exe
 *.dll
-/x64/
+/build/
