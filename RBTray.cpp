@@ -79,6 +79,7 @@ static bool AddGlobalTrayIcon() {
     nid.uID              = GLOBAL_TRAY_ID;
     nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYCMD;
+    nid.uVersion         = NOTIFYICON_VERSION;
     nid.hIcon            = LoadIcon(_hInstance, MAKEINTRESOURCE(IDI_RBTRAY));
     wcscpy_s(nid.szTip, L"RBTray");
     if (!Shell_NotifyIcon(NIM_ADD, &nid)) {
