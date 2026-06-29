@@ -58,9 +58,20 @@ extern BOOL gPaused;
             freopen("CONOUT$", "w", stdout); \
             char path[MAX_PATH]; \
             GetModuleFileNameA(NULL, path, MAX_PATH); \
-            char * dot = strrchr(path, '.'); \
-            if (dot) *dot = '\0'; \
-            strcat_s(path, MAX_PATH, ".log"); \
+            char * sep = strrchr(path, '\\'); \
+            if (sep) { \
+                char logdir[MAX_PATH]; \
+                strncpy_s(logdir, MAX_PATH, path, sep - path + 1); \
+                logdir[sep - path + 1] = '\0'; \
+                strcat_s(logdir, MAX_PATH, "log"); \
+                CreateDirectoryA(logdir, NULL); \
+                char * dot = strrchr(path, '.'); \
+                if (dot) *dot = '\0'; \
+                char * fname = strrchr(path, '\\') + 1; \
+                snprintf(path, MAX_PATH, "%s\\%s.log", logdir, fname); \
+            } else { \
+                strcat_s(path, MAX_PATH, ".log"); \
+            } \
             _fp = _fsopen(path, "a", _SH_DENYNO); \
         } \
         char buf[2048]; \

@@ -408,6 +408,10 @@ static bool AddToTray(int i) {
 }
 
 static bool AddWindowToTray(HWND hwnd) {
+    if (FindInTray(hwnd) != -1) {
+        DEBUG_PRINTF("%s: hwnd=%p already in tray\n", __FUNCTION__, hwnd);
+        return true;
+    }
     int i = FindInTray(NULL);
     if (i == -1) {
         DEBUG_PRINTF("%s: tray full, cannot add hwnd=%p\n", __FUNCTION__, hwnd);
@@ -438,6 +442,23 @@ static void MinimizeWindowToTray(HWND hwnd) {
         hwnd = parent;
     }
 
+    // Check if already in tray (guards against re-entrancy and redundant calls)
+    if (FindInTray(hwnd) != -1) {
+        DEBUG_PRINTF("%s: hwnd=%p already in tray\n", __FUNCTION__, hwnd);
+        return;
+    }
+
+    // Reserve a slot before the message pump to prevent re-entrancy
+    // from creating duplicate entries for the same HWND.
+    int slot = FindInTray(NULL);
+    if (slot == -1) {
+        DEBUG_PRINTF("%s: tray full, cannot add hwnd=%p\n", __FUNCTION__, hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        return;
+    }
+    _hwndItems[slot] = hwnd;
+
     // First minimize to make the application think it was normally minimized
     ShowWindow(hwnd, SW_MINIMIZE);
 
@@ -465,13 +486,13 @@ static void MinimizeWindowToTray(HWND hwnd) {
         DEBUG_PRINTF("%s: after fallback hide, stillVisible=%d\n", __FUNCTION__, stillVisible);
     }
 
-    if (FindInTray(hwnd) == -1) {
-        if (!AddWindowToTray(hwnd)) {
-          DEBUG_PRINTF("%s: AddWindowToTray failed for hwnd=%p (orig=%p)\n", __FUNCTION__, hwnd, origHwnd);
-          ShowWindow(hwnd, SW_SHOW);
-          SetForegroundWindow(hwnd);
-          return;
-        }
+    // Add tray icon for the pre-reserved slot
+    if (!AddToTray(slot)) {
+        DEBUG_PRINTF("%s: AddToTray failed for hwnd=%p (orig=%p)\n", __FUNCTION__, hwnd, origHwnd);
+        _hwndItems[slot] = NULL;
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        return;
     }
 
     PushToStack(hwnd);
@@ -507,7 +528,7 @@ static bool RemoveWindowFromTray(HWND hwnd) {
 
 static void RestoreWindowFromTray(HWND hwnd) {
     DEBUG_PRINTF("%s: restoring hwnd=%p\n", __FUNCTION__, hwnd);
-    ShowWindow(hwnd, SW_SHOW);
+    ShowWindow(hwnd, SW_RESTORE);
     SetForegroundWindow(hwnd);
     RemoveWindowFromTray(hwnd);
 }
